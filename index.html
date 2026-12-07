@@ -68,6 +68,7 @@
   <div class="row"><span>現在對著出入口的是</span><select id="psel"></select><button class="btn park" onclick="adm('p'+psel.value)">校正</button></div>
   <div class="row"><select id="xsel"></select><button class="btn get" onclick="if(confirm('確定釋放 '+xsel.value+' 號？'))adm('x'+xsel.value)">釋放車位</button></div>
   <button class="btn gray" onclick="adm('c')">取消目前動作</button>
+  <button class="btn gray" onclick="if(confirm('換電池或馬達後再用。清除後請轉一整圈重新學習'))adm('k')">重新學習每格時間</button>
   <button class="btn get" onclick="if(confirm('確定清空所有車位資料？'))adm('Z')">清空全部車位</button>
   <p id="admReply" class="msg"></p>
   <button class="btn gray" onclick="readLog()">讀取事件紀錄</button>
@@ -197,7 +198,8 @@ function draw(d) {
     if (adminOpen()) $('admReply').textContent = d.reply;
     else { $('tip').textContent = d.reply; setTimeout(() => { if ($('tip').textContent === d.reply) $('tip').textContent = ''; }, 8000); }
   }
-  $('hw').textContent = '微動開關：' + (d.sw ? '🟢 壓下' : '⚪ 放開') + '　紅外線：' + (d.ir ? '有東西' : '淨空') + '　PN532：' + (d.pn ? '✅' : '❌');
+  $('hw').textContent = '微動開關：' + (d.sw ? '🟢 壓下' : '⚪ 放開') + '　紅外線：' + (d.ir ? '有東西' : '淨空') + '　PN532：' + (d.pn ? '✅' : '❌') +
+    '　每格：' + (d.ms ? '約 ' + d.ms + ' ms（漏數檢查中）' : '學習中');
   if (!adminOpen()) $('psel').value = d.pos;
 }
 
