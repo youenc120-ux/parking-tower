@@ -15,6 +15,7 @@
   .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
   .s{padding:14px 0;border-radius:8px;color:#fff;font-weight:bold}
   .e{background:#43a047}.o{background:#e53935}.r{background:#fb8c00}.m{outline:3px solid #1e88e5;outline-offset:2px}
+  .pick{cursor:pointer;box-shadow:0 0 0 2px #fff inset}.pick:active{transform:scale(.96)}
   .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#bbb;margin-right:6px;vertical-align:middle}
   .on{background:#43a047}
   .row{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap}
@@ -39,8 +40,8 @@
 
 <!-- 連線 -->
 <div id="connectBox" class="box hide">
-  <p>請靠近停車塔，按下方按鈕後選擇 <b>ParkingTower</b></p>
-  <button class="btn link" onclick="connect()">🔵 連線停車塔</button>
+  <p id="connTip">請靠近停車塔，按下方按鈕後選擇 <b>ParkingTower</b></p>
+  <button class="btn link" id="connBtn" onclick="connect()">🔵 連線停車塔</button>
 </div>
 
 <!-- 主畫面 -->
@@ -52,6 +53,7 @@
     <p id="tip" class="msg"></p>
   </div>
   <div class="box">
+    <p id="gridTip" class="small"></p>
     <div class="grid" id="grid"></div>
     <p class="small">🟩 空位　🟧 預約　🟥 有車　藍框＝你的車</p>
   </div>
@@ -87,6 +89,14 @@ const $ = id => document.getElementById(id);
 const enc = new TextEncoder(), dec = new TextDecoder();
 let dev = null, chSt, chCmd, chEv, chLog, pollT, pingT, adminPass = '', lastReply = '', sending = false, userLeft = false;
 let lastData = null, writing = Promise.resolve();
+
+// 從 NFC 貼紙開啟（網址帶 ?nfc）→ 連線後自動分配車位；直接開網站 → 點格子選車位
+const NFC = new URLSearchParams(location.search).has('nfc');
+let autoDone = false;
+if (NFC) {
+  document.getElementById('connTip').innerHTML = '已感應停車塔，按下方按鈕後選擇 <b>ParkingTower</b>，系統會自動分配車位';
+  document.getElementById('connBtn').textContent = '🔵 連線並存車';
+}
 
 // 這支手機的身分（存在手機裡，綁定車位用）
 let token = localStorage.getItem('pt_token');
@@ -127,7 +137,8 @@ async function connect() {
     show('connectBox', false); show('main', true);
     clearInterval(pollT); pollT = setInterval(refresh, 3000);   // 通知漏掉時的備援
     clearInterval(pingT); pingT = setInterval(() => send('P').catch(() => {}), 60000);
-    refresh();
+    await refresh();
+    if (NFC && !autoDone) { autoDone = true; await nfcAutoPark(); }
   } catch (e) {
     if (e.name === 'NotFoundError') { setConn('未選擇裝置'); return; }
     setConn('連線失敗：' + e.message);
@@ -163,6 +174,20 @@ function send(s) {
   return p;
 }
 
+// 掃 NFC：等停車塔認得這支手機後，沒車就自動分配車位；已經有車就顯示取車按鈕（不自動取，避免誤觸）
+async function nfcAutoPark() {
+  for (let i = 0; i < 15 && !(lastData && lastData.tk); i++) {
+    await new Promise(r => setTimeout(r, 200));
+    await refresh();
+  }
+  const d = lastData;
+  if (!d || !d.tk) { $('tip').textContent = '身分登記失敗，請按存車按鈕'; return; }
+  if (d.lock || d.busy) return;
+  if (d.mine > 0) { $('tip').textContent = '你的車在 ' + d.mine + ' 號，要取車請按下方按鈕'; return; }
+  if (d.empty == 0) return;
+  go();
+}
+
 async function refresh() {
   if (!dev?.gatt.connected) return;
   try {
@@ -185,11 +210,16 @@ function draw(d) {
   else a = "<p>剩餘空位：" + d.empty + " 個</p><button class='btn park' onclick='go()'>存車（自動分配）</button>";
   if (!sending) $('act').innerHTML = a;
 
+  // 可以選車位：沒鎖、沒在忙、身分已登記、自己還沒停車
+  const canPick = !d.lock && !d.busy && d.tk && !(d.mine > 0) && !sending;
+  $('gridTip').textContent = canPick && d.empty > 0 ? '也可以直接點一個空位，存到你想要的車位' : '';
   let g = '';
   d.slots.forEach((s, i) => {
     let c = s == 2 ? 'o' : (s == 1 ? 'r' : 'e'), x = s == 2 ? '有車' : (s == 1 ? '預約' : '空位');
     if (d.mine == i + 1) c += ' m';
-    g += "<div class='s " + c + "'>" + (i + 1) + "<br>" + x + "</div>";
+    const pick = canPick && s == 0;
+    if (pick) c += ' pick';
+    g += "<div class='s " + c + "'" + (pick ? " onclick='pickSlot(" + (i + 1) + ")'" : "") + ">" + (i + 1) + "<br>" + x + "</div>";
   });
   $('grid').innerHTML = g;
 
@@ -208,6 +238,17 @@ async function go() {
   $('act').innerHTML = "<button class='btn' disabled>處理中…</button>";
   lastReply = '';
   try { await send('GO'); } catch (e) { $('tip').textContent = '⚠️ 送出失敗，請再試一次'; }
+  sending = false;
+  refresh();
+}
+
+// 網站選車位
+async function pickSlot(n) {
+  if (!confirm('把車存到 ' + n + ' 號車位？')) return;
+  sending = true;
+  $('act').innerHTML = "<button class='btn' disabled>處理中…</button>";
+  lastReply = '';
+  try { await send('GO:' + n); } catch (e) { $('tip').textContent = '⚠️ 送出失敗，請再試一次'; }
   sending = false;
   refresh();
 }
