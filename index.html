@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>智慧停車塔</title>
+<style>
+  body{font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#f2f4f7;margin:0;padding:16px;text-align:center;color:#222}
+  h2{margin:8px 0 4px}
+  .box{background:#fff;border-radius:14px;padding:18px;margin:12px auto;max-width:400px;box-shadow:0 2px 8px rgba(0,0,0,.1)}
+  .msg{font-size:15px;color:#555;min-height:20px}
+  .btn{display:block;width:100%;padding:15px;font-size:18px;border:none;border-radius:10px;color:#fff;margin-top:10px;cursor:pointer}
+  .btn:disabled{background:#9e9e9e!important;cursor:default}
+  .park{background:#1e88e5}.get{background:#e53935}.gray{background:#546e7a}.link{background:#43a047}
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .s{padding:14px 0;border-radius:8px;color:#fff;font-weight:bold}
+  .e{background:#43a047}.o{background:#e53935}.r{background:#fb8c00}.m{outline:3px solid #1e88e5;outline-offset:2px}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#bbb;margin-right:6px;vertical-align:middle}
+  .on{background:#43a047}
+  .row{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap}
+  .row .btn{flex:1;width:auto}
+  select{font-size:16px;padding:8px}
+  .log{text-align:left;font-family:monospace;font-size:12px;white-space:pre-wrap;color:#333;max-height:260px;overflow:auto}
+  .small{font-size:13px;color:#777}
+  .hide{display:none}
+  a{color:#1e88e5}
+</style>
+</head>
+<body>
+<h2>🅿️ 智慧停車塔</h2>
+<div class="small"><span id="dot" class="dot"></span><span id="conn">未連線</span></div>
+
+<!-- 不支援藍牙網頁 -->
+<div id="nobt" class="box hide">
+  <p><b>這個瀏覽器不支援藍牙網頁</b></p>
+  <p class="small">Android：請用 <b>Chrome</b> 開啟本頁<br>iPhone：請安裝 App Store 的 <b>Bluefy</b> 瀏覽器，再用它開啟本頁</p>
+  <button class="btn gray" onclick="copyLink()">複製本頁網址</button>
+</div>
+
+<!-- 連線 -->
+<div id="connectBox" class="box hide">
+  <p>請靠近停車塔，按下方按鈕後選擇 <b>ParkingTower</b></p>
+  <button class="btn link" onclick="connect()">🔵 連線停車塔</button>
+</div>
+
+<!-- 主畫面 -->
+<div id="main" class="hide">
+  <div class="box">
+    <div id="msg" class="msg">讀取中…</div>
+    <p id="pos"></p>
+    <div id="act"></div>
+    <p id="tip" class="msg"></p>
+  </div>
+  <div class="box">
+    <div class="grid" id="grid"></div>
+    <p class="small">🟩 空位　🟧 預約　🟥 有車　藍框＝你的車</p>
+  </div>
+  <div class="box small"><a href="#" onclick="openAdmin();return false">管理</a> ｜ <a href="#" onclick="disconnect();return false">中斷連線</a></div>
+</div>
+
+<!-- 管理 -->
+<div id="admin" class="box hide">
+  <b>🔧 管理</b>
+  <p id="hw" class="small"></p>
+  <button class="btn gray" onclick="adm('s')">走一格</button>
+  <button class="btn gray" onclick="adm('l')">轉一整圈（應回到同一號）</button>
+  <div class="row"><select id="gsel"></select><button class="btn gray" onclick="adm('g'+gsel.value)">轉到這一號</button></div>
+  <div class="row"><span>現在對著出入口的是</span><select id="psel"></select><button class="btn park" onclick="adm('p'+psel.value)">校正</button></div>
+  <div class="row"><select id="xsel"></select><button class="btn get" onclick="if(confirm('確定釋放 '+xsel.value+' 號？'))adm('x'+xsel.value)">釋放車位</button></div>
+  <button class="btn gray" onclick="adm('c')">取消目前動作</button>
+  <button class="btn get" onclick="if(confirm('確定清空所有車位資料？'))adm('Z')">清空全部車位</button>
+  <p id="admReply" class="msg"></p>
+  <button class="btn gray" onclick="readLog()">讀取事件紀錄</button>
+  <div id="log" class="log"></div>
+  <p><a href="#" onclick="closeAdmin();return false">關閉管理</a></p>
+</div>
+
+<script>
+const SVC   = '6a1e0001-5d2b-4c7e-9f3a-8b1c2d3e4f50';
+const ST    = '6a1e0002-5d2b-4c7e-9f3a-8b1c2d3e4f50';
+const CMD   = '6a1e0003-5d2b-4c7e-9f3a-8b1c2d3e4f50';
+const EV    = '6a1e0004-5d2b-4c7e-9f3a-8b1c2d3e4f50';
+const LOG   = '6a1e0005-5d2b-4c7e-9f3a-8b1c2d3e4f50';
+
+const $ = id => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder();
+let dev = null, chSt, chCmd, chEv, chLog, pollT, pingT, adminPass = '', lastReply = '', sending = false, userLeft = false;
+let lastData = null, writing = Promise.resolve();
+
+// 這支手機的身分（存在手機裡，綁定車位用）
+let token = localStorage.getItem('pt_token');
+if (!token || !/^[a-z0-9]{8,32}$/i.test(token)) {
+  token = (Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 24);
+  localStorage.setItem('pt_token', token);
+}
+
+// 車位下拉選單
+for (const id of ['gsel', 'psel', 'xsel'])
+  for (let i = 1; i <= 6; i++) $(id).add(new Option(i + ' 號', i));
+
+function show(id, on) { $(id).classList.toggle('hide', !on); }
+function setConn(t, on) { $('conn').textContent = t; $('dot').classList.toggle('on', !!on); }
+
+if (!navigator.bluetooth) { show('nobt', true); setConn('不支援藍牙'); }
+else show('connectBox', true);
+
+function copyLink() {
+  navigator.clipboard?.writeText(location.href).then(() => alert('已複製，請貼到 Bluefy 開啟'), () => prompt('請複製網址', location.href));
+}
+
+async function connect() {
+  try {
+    userLeft = false;
+    if (!dev) {
+      dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }] });
+      dev.addEventListener('gattserverdisconnected', onLost);
+    }
+    setConn('連線中…');
+    const gatt = await dev.gatt.connect();
+    const svc = await gatt.getPrimaryService(SVC);
+    [chSt, chCmd, chEv, chLog] = await Promise.all([ST, CMD, EV, LOG].map(u => svc.getCharacteristic(u)));
+    await chEv.startNotifications();
+    chEv.addEventListener('characteristicvaluechanged', refresh);
+    await send('T:' + token);
+    setConn('已連線 ' + (dev.name || 'ParkingTower'), true);
+    show('connectBox', false); show('main', true);
+    clearInterval(pollT); pollT = setInterval(refresh, 3000);   // 通知漏掉時的備援
+    clearInterval(pingT); pingT = setInterval(() => send('P').catch(() => {}), 60000);
+    refresh();
+  } catch (e) {
+    if (e.name === 'NotFoundError') { setConn('未選擇裝置'); return; }
+    setConn('連線失敗：' + e.message);
+    show('connectBox', true);
+  }
+}
+
+// 斷線：自動重連 3 次，不行再請使用者按按鈕
+async function onLost() {
+  clearInterval(pollT); clearInterval(pingT);
+  if (userLeft) return;
+  show('main', false); show('admin', false);
+  for (let i = 1; i <= 3; i++) {
+    setConn('連線中斷，重新連線中（' + i + '/3）…');
+    await new Promise(r => setTimeout(r, 1500));
+    try { await connect(); if (dev.gatt.connected) return; } catch (e) {}
+  }
+  setConn('已斷線');
+  show('connectBox', true);
+}
+
+function disconnect() {
+  userLeft = true;
+  if (dev?.gatt.connected) dev.gatt.disconnect();
+  show('main', false); show('admin', false); show('connectBox', true);
+  setConn('已中斷連線');
+}
+
+// 藍牙一次只能做一個動作，排隊執行
+function send(s) {
+  const p = writing.catch(() => {}).then(() => chCmd.writeValueWithResponse(enc.encode(s)));
+  writing = p;
+  return p;
+}
+
+async function refresh() {
+  if (!dev?.gatt.connected) return;
+  try {
+    const v = await chSt.readValue();
+    const d = JSON.parse(dec.decode(v));
+    if (d.msg !== undefined) draw(d);
+  } catch (e) { /* 下一輪再讀 */ }
+}
+
+function draw(d) {
+  lastData = d;
+  $('msg').textContent = d.msg;
+  $('pos').textContent = '出入口目前：' + d.pos + ' 號' + (d.mv ? '（移動中…）' : '');
+  let a;
+  if (d.lock) a = "<button class='btn' disabled>暫停服務（等待管理員校正）</button>";
+  else if (d.busy) a = "<button class='btn' disabled>運作中，請稍候</button>";
+  else if (!d.tk) a = "<p>身分登記中…</p>";
+  else if (d.mine > 0) a = "<p>你的車停在 <b>" + d.mine + " 號車位</b></p><button class='btn get' onclick='go()'>取車</button>";
+  else if (d.empty == 0) a = "<button class='btn' disabled>車位已滿</button>";
+  else a = "<p>剩餘空位：" + d.empty + " 個</p><button class='btn park' onclick='go()'>存車（自動分配）</button>";
+  if (!sending) $('act').innerHTML = a;
+
+  let g = '';
+  d.slots.forEach((s, i) => {
+    let c = s == 2 ? 'o' : (s == 1 ? 'r' : 'e'), x = s == 2 ? '有車' : (s == 1 ? '預約' : '空位');
+    if (d.mine == i + 1) c += ' m';
+    g += "<div class='s " + c + "'>" + (i + 1) + "<br>" + x + "</div>";
+  });
+  $('grid').innerHTML = g;
+
+  if (d.reply && d.reply !== lastReply) {
+    lastReply = d.reply;
+    if (adminOpen()) $('admReply').textContent = d.reply;
+    else { $('tip').textContent = d.reply; setTimeout(() => { if ($('tip').textContent === d.reply) $('tip').textContent = ''; }, 8000); }
+  }
+  $('hw').textContent = '微動開關：' + (d.sw ? '🟢 壓下' : '⚪ 放開') + '　紅外線：' + (d.ir ? '有東西' : '淨空') + '　PN532：' + (d.pn ? '✅' : '❌');
+  if (!adminOpen()) $('psel').value = d.pos;
+}
+
+async function go() {
+  sending = true;
+  $('act').innerHTML = "<button class='btn' disabled>處理中…</button>";
+  lastReply = '';
+  try { await send('GO'); } catch (e) { $('tip').textContent = '⚠️ 送出失敗，請再試一次'; }
+  sending = false;
+  refresh();
+}
+
+// ---- 管理 ----
+function adminOpen() { return !$('admin').classList.contains('hide'); }
+async function openAdmin() {
+  const p = prompt('管理密碼');
+  if (!p) return;
+  adminPass = p;
+  lastReply = '';
+  show('admin', true);
+  $('admReply').textContent = '驗證中…';
+  await send('A:' + p + ':?').catch(() => {});
+  if (lastData) $('psel').value = lastData.pos;
+}
+function closeAdmin() { show('admin', false); adminPass = ''; }
+async function adm(c) {
+  lastReply = '';
+  $('admReply').textContent = '送出中…';
+  try { await send('A:' + adminPass + ':' + c); } catch (e) { $('admReply').textContent = '⚠️ 送出失敗'; }
+  refresh();
+}
+async function readLog() {
+  try { $('log').textContent = dec.decode(await chLog.readValue()) || '（沒有紀錄）'; }
+  catch (e) { $('log').textContent = '讀取失敗'; }
+}
+</script>
+</body>
+</html>
